@@ -246,10 +246,6 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_DERS_BolumID' AND obj
     CREATE INDEX IX_DERS_BolumID
         ON dbo.DERS (BolumID);
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_DK_OgrenciID' AND object_id = OBJECT_ID(N'dbo.DERS_KAYIT'))
-    CREATE INDEX IX_DK_OgrenciID
-        ON dbo.DERS_KAYIT (OgrenciID);
-
 IF COL_LENGTH(N'dbo.DERS_KAYIT', N'DonemID') IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_DERS_KAYIT_Ogrenci_Ders_Donem' AND object_id = OBJECT_ID(N'dbo.DERS_KAYIT'))
     CREATE UNIQUE INDEX UX_DERS_KAYIT_Ogrenci_Ders_Donem
