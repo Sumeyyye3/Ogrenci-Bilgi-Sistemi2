@@ -264,7 +264,10 @@ function Report({ meta, bolumler = [], donemler = [] }) {
         G(null);
       }
     } catch (ex) {
-      if (type === 'transkript' && ex.response?.status === 404) {
+      if (ex.response?.status === 403) {
+        D([]); G(null);
+        E('Bu raporu görüntüleme yetkiniz yok.');
+      } else if (type === 'transkript' && ex.response?.status === 404) {
         D([]); G(null);
         E(ex.response.data?.hata || 'Bu numarada öğrenci bulunamadı.');
       } else {

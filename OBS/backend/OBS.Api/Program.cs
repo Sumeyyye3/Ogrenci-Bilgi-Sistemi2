@@ -251,6 +251,7 @@ async Task<IResult> HandleLogin(Login req, HttpContext httpCtx, AuthenticationSe
 }
 app.MapPost("/api/auth/login", HandleLogin).RequireRateLimiting("AuthLoginPolicy");
 async Task<bool> Allowed(HttpContext ctx,string table,string action){if(ctx.User.IsInRole("Admin"))return true;if(!int.TryParse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier),out var uid))return false;using var d=Db();return await d.ExecuteScalarAsync<bool>($"SELECT CONVERT(bit,ISNULL((SELECT {action} FROM dbo.KULLANICI_YETKI WHERE KullaniciID=@uid AND TabloAdi=@table),0))",new{uid,table});}
+async Task<bool> AllowedAll(HttpContext ctx,string action,params string[] tablesToCheck){foreach(var tbl in tablesToCheck){if(!await Allowed(ctx,tbl,action))return false;}return true;}
 app.MapPost("/api/auth/giris", HandleLogin).RequireRateLimiting("AuthLoginPolicy");
 app.MapPost("/api/auth/logout", (HttpContext httpCtx) =>
 {
@@ -517,15 +518,17 @@ app.MapGet("/api/meta", async () =>
     var aktifDonem = donemler.FirstOrDefault(x => (bool?)x.Aktif == true) ?? donemler.FirstOrDefault();
     return Results.Ok(new { bolumler, donemler, aktifDonem });
 }).RequireAuthorization("StaffOrAdmin");
-app.MapGet("/api/rapor/ogrenciler", async (string? ad, string? soyad) =>
+app.MapGet("/api/rapor/ogrenciler", async (string? ad, string? soyad, HttpContext ctx) =>
 {
+    if (!await AllowedAll(ctx, "Okuma", "OGRENCI")) return Results.Forbid();
     using var d = Db();
     var p = new DynamicParameters(); p.Add("Ad", ad); p.Add("Soyad", soyad);
     var rows = await d.QueryAsync("dbo.sp_OgrenciAraAdSoyad", p, commandType: CommandType.StoredProcedure);
     return Results.Ok(rows);
 }).RequireAuthorization("StaffOrAdmin");
-app.MapGet("/api/rapor/transkript/{ogrenciNo}", async (string ogrenciNo, GanoCalculationService ganoService) =>
+app.MapGet("/api/rapor/transkript/{ogrenciNo}", async (string ogrenciNo, GanoCalculationService ganoService, HttpContext ctx) =>
 {
+    if (!await AllowedAll(ctx, "Okuma", "OGRENCI", "BOLUM", "FAKULTE", "DERS_KAYIT", "DERS", "DONEM")) return Results.Forbid();
     var trimmed = (ogrenciNo ?? string.Empty).Trim();
     if (string.IsNullOrEmpty(trimmed))
         return Results.BadRequest(new { hata = "Öğrenci numarası giriniz." });
@@ -558,10 +561,10 @@ static byte[] BuildCsvBytes(IReadOnlyList<Dictionary<string, object?>> rows)
     Buffer.BlockCopy(body, 0, output, bom.Length, body.Length);
     return output;
 }
-app.MapGet("/api/rapor/ders-kayit", async (int? donemId, int? bolumId) => { using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_DersKayitRapor", new { DonemID = donemId, BolumID = bolumId }, commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
-app.MapGet("/api/rapor/bolum", async () => { using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_BolumIstatistik", commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
-app.MapGet("/api/rapor/ders-basari", async () => { using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_DersBasari", commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
-app.MapGet("/api/rapor/akademisyen-programi", async (int? donemId) => { using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_AkademisyenProgram", new { DonemID = donemId }, commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
+app.MapGet("/api/rapor/ders-kayit", async (int? donemId, int? bolumId, HttpContext ctx) => { if (!await AllowedAll(ctx, "Okuma", "DERS_KAYIT", "OGRENCI", "DERS", "BOLUM", "FAKULTE", "DONEM")) return Results.Forbid(); using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_DersKayitRapor", new { DonemID = donemId, BolumID = bolumId }, commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
+app.MapGet("/api/rapor/bolum", async (HttpContext ctx) => { if (!await AllowedAll(ctx, "Okuma", "BOLUM", "FAKULTE", "OGRENCI", "DERS", "AKADEMISYEN", "DERS_KAYIT")) return Results.Forbid(); using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_BolumIstatistik", commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
+app.MapGet("/api/rapor/ders-basari", async (HttpContext ctx) => { if (!await AllowedAll(ctx, "Okuma", "DERS_KAYIT", "DERS", "BOLUM", "DERS_PROGRAMI", "AKADEMISYEN", "DONEM")) return Results.Forbid(); using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_DersBasari", commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
+app.MapGet("/api/rapor/akademisyen-programi", async (int? donemId, HttpContext ctx) => { if (!await AllowedAll(ctx, "Okuma", "DERS_PROGRAMI", "AKADEMISYEN", "BOLUM", "FAKULTE", "DONEM", "DERS")) return Results.Forbid(); using var d = Db(); return Results.Ok(await d.QueryAsync("dbo.sp_AkademisyenProgram", new { DonemID = donemId }, commandType: CommandType.StoredProcedure)); }).RequireAuthorization("StaffOrAdmin");
 app.MapPost("/api/export/{format}", (string format, List<Dictionary<string, object?>> rows) =>
 {
     var fmt = (format ?? string.Empty).Trim().ToLowerInvariant();
@@ -675,7 +678,7 @@ static string? ToTrimmedString(object? val)
     var s = val?.ToString()?.Trim();
     return string.IsNullOrEmpty(s) ? null : s;
 }
-app.MapPost("/api/crud/{name}",async(string name,Dictionary<string,object?> body,HttpContext ctx)=>{if(!tables.TryGetValue(name,out var t))return Results.BadRequest();if(!await Allowed(ctx,t.table,"Ekleme"))return Results.Forbid();using var d=Db();var cols=t.cols.Split(',').Where(c=>body.ContainsKey(c)).ToArray();if(cols.Length==0)return Results.BadRequest("Alan bulunamadı.");var args=new DynamicParameters();foreach(var c in cols)args.Add(c,UnwrapJsonValue(body[c]));if(name.Equals("derskayit",StringComparison.OrdinalIgnoreCase)){var dkSql=$"INSERT dbo.{t.table} ({string.Join(',',cols)}) VALUES ({string.Join(',',cols.Select(c=>"@"+c))}); SELECT KayitID FROM dbo.DERS_KAYIT WHERE OgrenciID=@OgrenciID AND DersID=@DersID";return Results.Ok(new{id=await d.ExecuteScalarAsync<int?>(dkSql,args)??0});}var sql=$"INSERT dbo.{t.table} ({string.Join(',',cols)}) VALUES ({string.Join(',',cols.Select(c=>"@"+c))}); SELECT CAST(SCOPE_IDENTITY() AS int)";return Results.Ok(new{id=await d.ExecuteScalarAsync<int>(sql,args)});}).RequireAuthorization("StaffOrAdmin");
+app.MapPost("/api/crud/{name}",async(string name,Dictionary<string,object?> body,HttpContext ctx)=>{if(!tables.TryGetValue(name,out var t))return Results.BadRequest();if(!await Allowed(ctx,t.table,"Ekleme"))return Results.Forbid();if(name.Equals("ogrenci",StringComparison.OrdinalIgnoreCase)){var ogrenciNo=TryGetField(body,"OgrenciNo",out var rawNo)?(ToTrimmedString(rawNo)??string.Empty):string.Empty;if(!Regex.IsMatch(ogrenciNo,@"^231002\d{3}$"))return Results.BadRequest(new{hata="Öğrenci numarası 231002 önekiyle başlayan 9 haneli rakam olmalıdır."});}using var d=Db();var cols=t.cols.Split(',').Where(c=>body.ContainsKey(c)).ToArray();if(cols.Length==0)return Results.BadRequest("Alan bulunamadı.");var args=new DynamicParameters();foreach(var c in cols)args.Add(c,UnwrapJsonValue(body[c]));if(name.Equals("derskayit",StringComparison.OrdinalIgnoreCase)){var dkSql=$"INSERT dbo.{t.table} ({string.Join(',',cols)}) VALUES ({string.Join(',',cols.Select(c=>"@"+c))}); SELECT KayitID FROM dbo.DERS_KAYIT WHERE OgrenciID=@OgrenciID AND DersID=@DersID";return Results.Ok(new{id=await d.ExecuteScalarAsync<int?>(dkSql,args)??0});}var sql=$"INSERT dbo.{t.table} ({string.Join(',',cols)}) VALUES ({string.Join(',',cols.Select(c=>"@"+c))}); SELECT CAST(SCOPE_IDENTITY() AS int)";return Results.Ok(new{id=await d.ExecuteScalarAsync<int>(sql,args)});}).RequireAuthorization("StaffOrAdmin");
 app.MapPut("/api/crud/{name}/{id:int}", async (string name, int id, Dictionary<string, object?> body, HttpContext ctx) =>
 {
     if (!tables.TryGetValue(name, out var t)) return Results.BadRequest();
@@ -923,6 +926,11 @@ app.MapPost("/api/ogrenci/import", async (HttpRequest request, HttpContext ctx) 
         if (string.IsNullOrEmpty(no) || string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(soyad) || !email.Contains('@'))
         {
             errors.Add(new { satir = i + 1, hata = "Zorunlu alanlar (OgrenciNo, Ad, Soyad, geçerli Email) eksik." });
+            continue;
+        }
+        if (!Regex.IsMatch(no, @"^231002\d{3}$"))
+        {
+            errors.Add(new { satir = i + 1, hata = "Öğrenci numarası 231002 önekiyle başlayan 9 haneli rakam olmalıdır." });
             continue;
         }
         if (!int.TryParse(bolumStr, out var bolumId) || bolumId <= 0)
